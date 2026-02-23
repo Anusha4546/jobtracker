@@ -1,0 +1,857 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KodNest Premium Build System</title>
+    <link rel="stylesheet" href="index.css">
+</head>
+
+<body>
+
+    <!-- TOP BAR -->
+    <header class="top-bar">
+        <a href="#/" class="top-bar__project">KodNest Premium</a>
+
+        <nav class="top-bar__nav" id="main-nav">
+            <a href="#/dashboard" class="nav-link" data-route="dashboard">Dashboard</a>
+            <a href="#/saved" class="nav-link" data-route="saved">Saved</a>
+            <a href="#/digest" class="nav-link" data-route="digest">Digest</a>
+            <a href="#/settings" class="nav-link" data-route="settings">Settings</a>
+            <a href="#/proof" class="nav-link" data-route="proof">Proof</a>
+        </nav>
+
+        <button class="nav-toggle" id="nav-toggle" aria-label="Toggle menu">
+            <span></span>
+            <span></span>
+            <span></span>
+        </button>
+    </header>
+
+    <!-- CONTENT AREA -->
+    <div id="router-content">
+        <!-- Dynamic content will be injected here -->
+    </div>
+
+    <!-- MODAL CONTAINER -->
+    <div id="modal-container"></div>
+
+    <!-- PROOF FOOTER -->
+    <footer class="proof-footer">
+        <label class="checklist-item">
+            <input type="checkbox"> <span>UI Built</span>
+        </label>
+        <label class="checklist-item">
+            <input type="checkbox"> <span>Logic Working</span>
+        </label>
+        <label class="checklist-item">
+            <input type="checkbox"> <span>Test Passed</span>
+        </label>
+        <label class="checklist-item">
+            <input type="checkbox"> <span>Deployed</span>
+        </label>
+    </footer>
+
+    <script src="jobs-data.js"></script>
+    <script>
+        // MOBILE MENU TOGGLE
+        const navToggle = document.getElementById('nav-toggle');
+        const mainNav = document.getElementById('main-nav');
+
+        navToggle.addEventListener('click', () => {
+            mainNav.classList.toggle('is-open');
+        });
+
+        // STATE
+        let savedJobIds = JSON.parse(localStorage.getItem('savedJobIds') || '[]');
+        let userPrefs = JSON.parse(localStorage.getItem('jobTrackerPreferences') || 'null');
+        let jobStatuses = JSON.parse(localStorage.getItem('jobTrackerStatus') || '{}');
+        let statusHistory = JSON.parse(localStorage.getItem('jobStatusHistory') || '[]');
+        let checklistItems = JSON.parse(localStorage.getItem('jobTrackerChecklist') || '{}');
+        let artifactLinks = JSON.parse(localStorage.getItem('jobTrackerArtifacts') || '{"lovable":"", "github":"", "deployed":""}');
+        let showOnlyMatches = false;
+        let currentFilters = {
+            search: '',
+            location: '',
+            mode: '',
+            experience: '',
+            source: '',
+            status: ''
+        };
+        let currentSort = 'latest';
+
+        const TEST_ITEMS = [
+            { id: 'prefs', label: 'Preferences persist after refresh', hint: 'Change settings, refresh, and check if they remain.' },
+            { id: 'score', label: 'Match score calculates correctly', hint: 'Verify title/description keywords add points as per rules.' },
+            { id: 'threshold', label: '"Show only matches" toggle works', hint: 'Enable toggle and ensure scores below threshold disappear.' },
+            { id: 'save', label: 'Save job persists after refresh', hint: 'Save a job, refresh, and check the Saved tab.' },
+            { id: 'apply', label: 'Apply opens in new tab', hint: 'Click Apply and verify it doesn\'t close the app.' },
+            { id: 'statusPersist', label: 'Status update persists after refresh', hint: 'Mark as Applied, refresh, and check the badge.' },
+            { id: 'statusFilter', label: 'Status filter works correctly', hint: 'Filter by Applied and ensure only those shows.' },
+            { id: 'digestScore', label: 'Digest generates top 10 by score', hint: 'Generate digest and check if top scores are listed.' },
+            { id: 'digestPersist', label: 'Digest persists for the day', hint: 'Generate digest, refresh, and ensure it stays visible.' },
+            { id: 'noErrors', label: 'No console errors on main pages', hint: 'Open dev tools and verify console is clean.' }
+        ];
+
+        function toggleTestItem(id) {
+            checklistItems[id] = !checklistItems[id];
+            localStorage.setItem('jobTrackerChecklist', JSON.stringify(checklistItems));
+            renderRoute();
+        }
+
+        function resetTests() {
+            if (confirm('Are you sure you want to reset all test progress?')) {
+                checklistItems = {};
+                localStorage.setItem('jobTrackerChecklist', JSON.stringify(checklistItems));
+                renderRoute();
+            }
+        }
+
+        function isValidUrl(string) {
+            try {
+                new URL(string);
+                return true;
+            } catch (_) {
+                return false;
+            }
+        }
+
+        function handleArtifactChange(key, value) {
+            artifactLinks[key] = value;
+            localStorage.setItem('jobTrackerArtifacts', JSON.stringify(artifactLinks));
+            const input = document.getElementById(`link-${key}`);
+            if (value && !isValidUrl(value)) {
+                input.classList.add('invalid');
+            } else {
+                input.classList.remove('invalid');
+            }
+            // re-render if we need to update progress elsewhere, 
+            // but for inputs we might want to avoid full re-render on every keystroke
+            // so we skip renderRoute() here and let the local validation handle the UI.
+        }
+
+        function copyFinalSubmission() {
+            if (!artifactLinks.lovable || !artifactLinks.github || !artifactLinks.deployed) {
+                showToast('Please provide all 3 links first.');
+                return;
+            }
+
+            const text = `Job Notification Tracker — Final Submission
+
+Lovable Project:
+${artifactLinks.lovable}
+
+GitHub Repository:
+${artifactLinks.github}
+
+Live Deployment:
+${artifactLinks.deployed}
+
+Core Features:
+- Intelligent match scoring
+- Daily digest simulation
+- Status tracking
+- Test checklist enforced`;
+
+            navigator.clipboard.writeText(text).then(() => {
+                showToast('Final submission copied!');
+            });
+        }
+
+        function toggleSave(id) {
+            if (savedJobIds.includes(id)) {
+                savedJobIds = savedJobIds.filter(savedId => savedId !== id);
+            } else {
+                savedJobIds.push(id);
+            }
+            localStorage.setItem('savedJobIds', JSON.stringify(savedJobIds));
+            renderRoute(); // Refresh UI
+        }
+
+        function updateStatus(jobId, status) {
+            const job = JOBS_DATA.find(j => j.id === jobId);
+            if (!job) return;
+
+            jobStatuses[jobId] = status;
+            localStorage.setItem('jobTrackerStatus', JSON.stringify(jobStatuses));
+
+            // Record history
+            const update = {
+                jobTitle: job.title,
+                company: job.company,
+                status: status,
+                date: new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+            };
+            statusHistory.unshift(update);
+            if (statusHistory.length > 20) statusHistory.pop(); // Keep last 20
+            localStorage.setItem('jobStatusHistory', JSON.stringify(statusHistory));
+
+            showToast(`Status updated: ${status}`);
+            renderRoute();
+        }
+
+        function getStatusColor(status) {
+            if (status === 'Applied') return 'status--applied';
+            if (status === 'Rejected') return 'status--rejected';
+            if (status === 'Selected') return 'status--selected';
+            return 'status--not-applied';
+        }
+
+        // PREFERENCES & MATCHING ENGINE
+        function savePreferences() {
+            const roleKeywords = document.getElementById('roleKeywords').value;
+            const preferredLocations = Array.from(document.querySelectorAll('.location-checkbox:checked')).map(cb => cb.value);
+            const preferredMode = Array.from(document.querySelectorAll('.mode-checkbox:checked')).map(cb => cb.value);
+            const experienceLevel = document.getElementById('experienceLevel').value;
+            const skills = document.getElementById('skills').value;
+            const minMatchScore = parseInt(document.getElementById('minMatchScore').value);
+
+            userPrefs = {
+                roleKeywords: roleKeywords.split(',').map(s => s.trim().toLowerCase()).filter(s => s),
+                preferredLocations,
+                preferredMode,
+                experienceLevel,
+                skills: skills.split(',').map(s => s.trim().toLowerCase()).filter(s => s),
+                minMatchScore
+            };
+
+            localStorage.setItem('jobTrackerPreferences', JSON.stringify(userPrefs));
+            alert('Preferences saved successfully!');
+            renderRoute();
+        }
+
+        function calculateMatchScore(job, prefs) {
+            if (!prefs) return 0;
+            let score = 0;
+
+            // 1) roleKeywords in title (+25)
+            if (prefs.roleKeywords.some(kw => job.title.toLowerCase().includes(kw))) score += 25;
+
+            // 2) roleKeywords in description (+15)
+            if (prefs.roleKeywords.some(kw => job.description.toLowerCase().includes(kw))) score += 15;
+
+            // 3) location match (+15)
+            if (prefs.preferredLocations.includes(job.location)) score += 15;
+
+            // 4) mode match (+10)
+            if (prefs.preferredMode.includes(job.mode)) score += 10;
+
+            // 5) experience match (+10)
+            if (prefs.experienceLevel === job.experience) score += 10;
+
+            // 6) skills overlap (+15)
+            const jobSkills = job.skills.map(s => s.toLowerCase());
+            if (prefs.skills.some(s => jobSkills.includes(s))) score += 15;
+
+            // 7) recency (+5)
+            if (job.postedDaysAgo <= 2) score += 5;
+
+            // 8) source LinkedIn (+5)
+            if (job.source === 'LinkedIn') score += 5;
+
+            return Math.min(score, 100);
+        }
+
+        function getScoreClass(score) {
+            if (score >= 80) return 'match-score--high';
+            if (score >= 60) return 'match-score--medium';
+            if (score >= 40) return 'match-score--low';
+            return 'match-score--none';
+        }
+
+        function showJobModal(id) {
+            const job = JOBS_DATA.find(j => j.id === id);
+            const modalContainer = document.getElementById('modal-container');
+            const score = calculateMatchScore(job, userPrefs);
+
+            modalContainer.innerHTML = `
+                <div class="modal-overlay" onclick="closeModal(event)">
+                    <div class="modal" onclick="event.stopPropagation()">
+                        <button class="modal__close" onclick="closeModal()">×</button>
+                        <div style="display: flex; justify-content: space-between; align-items: flex-start;">
+                            <h2>${job.title}</h2>
+                            ${userPrefs ? `<div class="match-score ${getScoreClass(score)}">${score}% Match</div>` : ''}
+                        </div>
+                        <div class="company">${job.company} — ${job.location}</div>
+                        <div class="prose">
+                            <p>${job.description}</p>
+                        </div>
+                        <div class="skills-list">
+                            ${job.skills.map(s => `<span class="badge">${s}</span>`).join('')}
+                        </div>
+                        <div style="margin-top: var(--space-4); display: flex; gap: var(--space-2);">
+                            <a href="${job.applyUrl}" target="_blank" class="btn btn--primary">Apply Now</a>
+                            <button class="btn btn--secondary" onclick="toggleSave(${job.id})">
+                                ${savedJobIds.includes(job.id) ? 'Unsave' : 'Save'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function closeModal(e) {
+            document.getElementById('modal-container').innerHTML = '';
+        }
+
+        // ROUTER SYSTEM
+        function renderRoute() {
+            const hash = window.location.hash.slice(1) || '/';
+            const contentArea = document.getElementById('router-content');
+
+            // Ship Lock Logic
+            const testsPassed = TEST_ITEMS.filter(it => checklistItems[it.id]).length;
+            const linksValid = artifactLinks.lovable && artifactLinks.github && artifactLinks.deployed &&
+                isValidUrl(artifactLinks.lovable) && isValidUrl(artifactLinks.github) && isValidUrl(artifactLinks.deployed);
+
+            const isFullyShippable = testsPassed === 10 && linksValid;
+
+            if (hash === '/jt/08-ship' && !isFullyShippable) {
+                if (testsPassed < 10) {
+                    window.location.hash = '#/jt/07-test';
+                    showToast('Complete all tests before shipping.');
+                } else {
+                    window.location.hash = '#/jt/proof';
+                    showToast('Provide all artifact links before shipping.');
+                }
+                return;
+            }
+
+            let html = '';
+
+            if (hash === '/') {
+                // ... same landing page ...
+                html = `
+                    <section class="hero-section">
+                        <h1>Stop Missing The Right Jobs.</h1>
+                        <p>Precision-matched job discovery delivered daily at 9AM.</p>
+                        <a href="#/settings" class="btn btn--primary btn--large">Start Tracking</a>
+                    </section>
+                `;
+            } else if (hash === '/dashboard') {
+                // ... same dashboard ...
+                html = `
+                    ${!userPrefs ? `
+                        <div class="preference-banner">
+                            <span>Set your preferences to activate intelligent matching.</span>
+                            <a href="#/settings">Configure Now</a>
+                        </div>
+                    ` : ''}
+
+                    <section class="context-header">
+                        <h1>Dashboard</h1>
+                        <p>Discover opportunities tailored for you.</p>
+                    </section>
+
+                    <div class="filter-bar">
+                        <input type="text" placeholder="Search title or company..." class="filter-input" oninput="handleFilterChange('search', this.value)" value="${currentFilters.search}">
+                        <select class="filter-select" onchange="handleFilterChange('location', this.value)">
+                            <option value="">All Locations</option>
+                            <option value="Bangalore" ${currentFilters.location === 'Bangalore' ? 'selected' : ''}>Bangalore</option>
+                            <option value="Mumbai" ${currentFilters.location === 'Mumbai' ? 'selected' : ''}>Mumbai</option>
+                            <option value="Pune" ${currentFilters.location === 'Pune' ? 'selected' : ''}>Pune</option>
+                            <option value="Chennai" ${currentFilters.location === 'Chennai' ? 'selected' : ''}>Chennai</option>
+                            <option value="Delhi" ${currentFilters.location === 'Delhi' ? 'selected' : ''}>Delhi</option>
+                            <option value="Remote" ${currentFilters.location === 'Remote' ? 'selected' : ''}>Remote</option>
+                        </select>
+                        <select class="filter-select" onchange="handleFilterChange('mode', this.value)">
+                            <option value="">All Modes</option>
+                            <option value="Onsite" ${currentFilters.mode === 'Onsite' ? 'selected' : ''}>Onsite</option>
+                            <option value="Hybrid" ${currentFilters.mode === 'Hybrid' ? 'selected' : ''}>Hybrid</option>
+                            <option value="Remote" ${currentFilters.mode === 'Remote' ? 'selected' : ''}>Remote</option>
+                        </select>
+                        <select class="filter-select" onchange="handleFilterChange('experience', this.value)">
+                            <option value="">All Experience</option>
+                            <option value="Fresher" ${currentFilters.experience === 'Fresher' ? 'selected' : ''}>Fresher</option>
+                            <option value="0-1" ${currentFilters.experience === '0-1' ? 'selected' : ''}>0-1 Years</option>
+                            <option value="1-3" ${currentFilters.experience === '1-3' ? 'selected' : ''}>1-3 Years</option>
+                            <option value="3-5" ${currentFilters.experience === '3-5' ? 'selected' : ''}>3-5 Years</option>
+                        </select>
+                        <select class="filter-select" onchange="handleFilterChange('status', this.value)">
+                            <option value="">All Statuses</option>
+                            <option value="Not Applied" ${currentFilters.status === 'Not Applied' ? 'selected' : ''}>Not Applied</option>
+                            <option value="Applied" ${currentFilters.status === 'Applied' ? 'selected' : ''}>Applied</option>
+                            <option value="Rejected" ${currentFilters.status === 'Rejected' ? 'selected' : ''}>Rejected</option>
+                            <option value="Selected" ${currentFilters.status === 'Selected' ? 'selected' : ''}>Selected</option>
+                        </select>
+                        <select class="filter-select" onchange="handleSort(this.value)">
+                            <option value="latest" ${currentSort === 'latest' ? 'selected' : ''}>Latest</option>
+                            <option value="score" ${currentSort === 'score' ? 'selected' : ''}>Match Score</option>
+                            <option value="salary" ${currentSort === 'salary' ? 'selected' : ''}>Salary</option>
+                        </select>
+
+                        ${userPrefs ? `
+                            <label class="checkbox-item" style="margin-left: var(--space-2); font-weight: 600;">
+                                <input type="checkbox" onchange="handleThresholdToggle(this.checked)" ${showOnlyMatches ? 'checked' : ''}> Show Only Ideal Matches
+                            </label>
+                        ` : ''}
+                    </div>
+
+                    <main class="main-layout">
+                        <div class="primary-workspace">
+                            <div class="jobs-grid" id="jobs-grid">
+                                ${renderJobsList()}
+                            </div>
+                        </div>
+                    </main>
+                `;
+            } else if (hash === '/settings') {
+                // ... same settings ...
+                html = `
+                    <section class="context-header">
+                        <h1>Settings</h1>
+                        <p>Configure your job discovery preferences.</p>
+                    </section>
+                    <main class="main-layout">
+                        <div class="primary-workspace">
+                            <div class="card">
+                                <div class="form-group">
+                                    <label class="form-label">Role Keywords (comma separated)</label>
+                                    <input type="text" id="roleKeywords" placeholder="e.g. SDE Intern, Frontend Developer" value="${userPrefs ? userPrefs.roleKeywords.join(', ') : ''}">
+                                </div>
+                                <div class="form-group">
+                                    <label class="form-label">Preferred Locations</label>
+                                    <div class="checkbox-group">
+                                        ${['Bangalore', 'Mumbai', 'Pune', 'Chennai', 'Delhi', 'Hyderabad', 'Remote'].map(loc => `
+                                            <label class="checkbox-item">
+                                                <input type="checkbox" class="location-checkbox" value="${loc}" ${userPrefs && userPrefs.preferredLocations.includes(loc) ? 'checked' : ''}> ${loc}
+                                            </label>
+                                        `).join('')}
+                                    </div>
+                                </div>
+                                <div class="form-group">
+                                    <label class="form-label">Mode</label>
+                                    <div class="checkbox-group">
+                                        ${['Onsite', 'Hybrid', 'Remote'].map(mode => `
+                                            <label class="checkbox-item">
+                                                <input type="checkbox" class="mode-checkbox" value="${mode}" ${userPrefs && userPrefs.preferredMode.includes(mode) ? 'checked' : ''}> ${mode}
+                                            </label>
+                                        `).join('')}
+                                    </div>
+                                </div>
+                                <div class="form-group">
+                                    <label class="form-label">Experience Level</label>
+                                    <select id="experienceLevel">
+                                        <option value="Fresher" ${userPrefs && userPrefs.experienceLevel === 'Fresher' ? 'selected' : ''}>Fresher</option>
+                                        <option value="0-1" ${userPrefs && userPrefs.experienceLevel === '0-1' ? 'selected' : ''}>0-1 Years</option>
+                                        <option value="1-3" ${userPrefs && userPrefs.experienceLevel === '1-3' ? 'selected' : ''}>1-3 Years</option>
+                                        <option value="3-5" ${userPrefs && userPrefs.experienceLevel === '3-5' ? 'selected' : ''}>3-5 Years</option>
+                                    </select>
+                                </div>
+                                <div class="form-group">
+                                    <label class="form-label">Key Skills (comma separated)</label>
+                                    <input type="text" id="skills" placeholder="e.g. React, Python, Java" value="${userPrefs ? userPrefs.skills.join(', ') : ''}">
+                                </div>
+                                <div class="form-group">
+                                    <label class="form-label">Minimum Match Score Threshold</label>
+                                    <div class="range-wrap">
+                                        <input type="range" id="minMatchScore" min="0" max="100" value="${userPrefs ? userPrefs.minMatchScore : 40}" oninput="this.nextElementSibling.value = this.value + '%'">
+                                        <output style="font-weight: 700; width: 40px;">${userPrefs ? userPrefs.minMatchScore : 40}%</output>
+                                    </div>
+                                </div>
+                                <button class="btn btn--primary" style="margin-top: var(--space-2);" onclick="savePreferences()">Save Preferences</button>
+                            </div>
+                        </div>
+                    </main>
+                `;
+            } else if (hash === '/saved' || hash === '/digest') {
+                // (Existing saved/digest logic remains unchanged - abbreviated here)
+                if (hash === '/saved') {
+                    const savedJobs = JOBS_DATA.filter(j => savedJobIds.includes(j.id));
+                    html = `
+                        <section class="context-header">
+                            <h1>Saved</h1>
+                            <p>Opportunities you've bookmarked for later.</p>
+                        </section>
+                        <main class="main-layout">
+                            <div class="primary-workspace">
+                                ${savedJobs.length > 0 ? `<div class="jobs-grid">${renderJobs(savedJobs)}</div>` : `<div class="empty-state"><h3>Nothing saved yet.</h3><p>Bookmark jobs from your dashboard to see them here.</p><a href="#/dashboard" class="btn btn--secondary" style="margin-top: var(--space-2);">Explore Jobs</a></div>`}
+                            </div>
+                        </main>
+                    `;
+                } else {
+                    const today = new Date().toISOString().split('T')[0];
+                    const existingDigest = JSON.parse(localStorage.getItem(`jobTrackerDigest_${today}`));
+                    html = `
+                        <section class="context-header">
+                            <h1>Daily Digest</h1>
+                            <p>Personalized top picks for your career growth.</p>
+                        </section>
+                        <main class="main-layout">
+                            <div class="primary-workspace">
+                                ${!userPrefs ? `<div class="empty-state"><h3>Preferences Required.</h3><p>Set settings to generate a digest.</p><a href="#/settings" class="btn btn--primary" style="margin-top: var(--space-2);">Set Preferences</a></div>` : existingDigest ? renderDigestUI(existingDigest) : `<div class="empty-state"><h3>Your 9AM Digest is ready.</h3><p>Stay updated with the best opportunities.</p><button class="btn btn--primary" style="margin-top: var(--space-2);" onclick="generateDigest()">Generate (Simulated)</button></div>`}
+                                <div class="recent-status-updates" style="margin-top: var(--space-5);">
+                                    <h3>Recent Status Updates</h3>
+                                    ${statusHistory.length > 0 ? `<div class="card" style="padding: 0; overflow: hidden;">${statusHistory.map((update, i) => `<div style="padding: var(--space-2) var(--space-3); border-bottom: ${i === statusHistory.length - 1 ? 'none' : '1px solid var(--color-bg)'}; display: flex; justify-content: space-between; align-items: center;"><div><div style="font-weight: 600; font-size: 14px;">${update.jobTitle}</div><div style="font-size: 12px; color: #666;">${update.company} • ${update.date}</div></div><span class="status-badge ${getStatusColor(update.status)}" style="font-size: 10px;">${update.status}</span></div>`).join('')}</div>` : `<div class="card" style="text-align: center; padding: var(--space-4); color: #999; font-size: 14px;">No status updates yet.</div>`}
+                                </div>
+                            </div>
+                        </main>
+                    `;
+                }
+            } else if (hash === '/jt/proof' || hash === '/proof') {
+                // FINAL PROOF PAGE
+                const milestones = [
+                    { id: 'setup', label: '1. Project Setup', done: true },
+                    { id: 'design', label: '2. Design System', done: true },
+                    { id: 'data', label: '3. Data Layer', done: true },
+                    { id: 'matching', label: '4. Match Score', done: !!userPrefs },
+                    { id: 'digest', label: '5. Daily Digest', done: !!localStorage.getItem(`jobTrackerDigest_${new Date().toISOString().split('T')[0]}`) },
+                    { id: 'status', label: '6. Status Tracking', done: Object.keys(jobStatuses).length > 0 },
+                    { id: 'test', label: '7. Test Suite', done: testsPassed === 10 },
+                    { id: 'proof', label: '8. Proof Readiness', done: linksValid }
+                ];
+
+                const milestonesDone = milestones.filter(m => m.done).length;
+                let statusLabel = 'In Progress';
+                let statusClass = 'project-status--in-progress';
+
+                if (milestonesDone === 0) {
+                    statusLabel = 'Not Started';
+                    statusClass = 'project-status--not-started';
+                } else if (isFullyShippable && localStorage.getItem('project_1_shipped')) {
+                    statusLabel = 'Shipped';
+                    statusClass = 'project-status--shipped';
+                }
+
+                html = `
+                    <section class="context-header">
+                        <div style="display: flex; justify-content: space-between; align-items: flex-start;">
+                            <div>
+                                <h1>Final Proof</h1>
+                                <p>Project 1 — Job Notification Tracker</p>
+                            </div>
+                            <span class="project-status-badge ${statusClass}">${statusLabel}</span>
+                        </div>
+                    </section>
+                    <main class="main-layout">
+                        <div class="primary-workspace">
+                            <h3 style="font-family: var(--font-serif); margin-bottom: var(--space-3);">A) Step Completion Summary</h3>
+                            <div class="proof-summary-grid">
+                                ${milestones.map(m => `
+                                    <div class="step-item">
+                                        <span class="step-label">${m.label}</span>
+                                        <span class="step-status ${m.done ? 'step-status--done' : 'step-status--pending'}">
+                                            ${m.done ? 'Completed' : 'Pending'}
+                                        </span>
+                                    </div>
+                                `).join('')}
+                            </div>
+
+                            <h3 style="font-family: var(--font-serif); margin-top: var(--space-5); margin-bottom: var(--space-3);">B) Artifact Collection</h3>
+                            <div class="card">
+                                <div class="artifact-input-group">
+                                    <label class="form-label">Lovable Project Link</label>
+                                    <input type="text" id="link-lovable" class="artifact-input ${artifactLinks.lovable && !isValidUrl(artifactLinks.lovable) ? 'invalid' : ''}" value="${artifactLinks.lovable}" oninput="handleArtifactChange('lovable', this.value)" placeholder="https://lovable.dev/projects/...">
+                                </div>
+                                <div class="artifact-input-group">
+                                    <label class="form-label">GitHub Repository Link</label>
+                                    <input type="text" id="link-github" class="artifact-input ${artifactLinks.github && !isValidUrl(artifactLinks.github) ? 'invalid' : ''}" value="${artifactLinks.github}" oninput="handleArtifactChange('github', this.value)" placeholder="https://github.com/user/repo">
+                                </div>
+                                <div class="artifact-input-group">
+                                    <label class="form-label">Deployed URL (Vercel/Netlify)</label>
+                                    <input type="text" id="link-deployed" class="artifact-input ${artifactLinks.deployed && !isValidUrl(artifactLinks.deployed) ? 'invalid' : ''}" value="${artifactLinks.deployed}" oninput="handleArtifactChange('deployed', this.value)" placeholder="https://your-app.vercel.app">
+                                </div>
+                                
+                                <div style="margin-top: var(--space-4); display: flex; gap: var(--space-2);">
+                                    <button class="btn btn--secondary" onclick="copyFinalSubmission()">Copy Final Submission</button>
+                                    <a href="#/jt/08-ship" class="btn btn--primary ${!isFullyShippable ? 'btn--disabled' : ''}" ${!isFullyShippable ? 'onclick="return false"' : ''}>Ship Build</a>
+                                </div>
+                            </div>
+                        </div>
+                    </main>
+                `;
+            } else if (hash === '/jt/07-test') {
+                // ... same test checklist ...
+                const progressWidth = (testsPassed / 10) * 100;
+                html = `
+                    <section class="context-header">
+                        <h1>Test Checklist</h1>
+                        <p>Verify all features before shipping.</p>
+                    </section>
+                    <main class="main-layout">
+                        <div class="primary-workspace">
+                            <div class="test-summary">
+                                <div><div style="font-weight:700;">Tests Passed: ${testsPassed} / 10</div><div class="test-progress-container"><div class="test-progress-bar" style="width: ${progressWidth}%"></div></div></div>
+                                ${testsPassed < 10 ? `<div style="color:#B22222;font-size:14px;font-weight:600;">⚠️ Complete all tests.</div>` : `<div style="color:var(--color-success);font-size:14px;font-weight:600;">✅ Ready!</div>`}
+                            </div>
+                            <div class="checklist-card">
+                                ${TEST_ITEMS.map(item => `<div class="checklist-item-row"><input type="checkbox" id="test-${item.id}" ${checklistItems[item.id] ? 'checked' : ''} onchange="toggleTestItem('${item.id}')"><label for="test-${item.id}">${item.label}</label><span class="tooltip-icon" title="${item.hint}">How to test?</span></div>`).join('')}
+                            </div>
+                            <div style="margin-top:var(--space-4);display:flex;justify-content:space-between;"><button class="btn btn--secondary" onclick="resetTests()">Reset Status</button><a href="#/jt/proof" class="btn btn--primary">Next: Final Proof</a></div>
+                        </div>
+                    </main>
+                `;
+            } else if (hash === '/jt/08-ship') {
+                // SHIP PAGE 
+                localStorage.setItem('project_1_shipped', 'true');
+                html = `
+                    <section class="context-header">
+                        <h1>Shipping Confirmation</h1>
+                        <p>Project 1 Shipped Successfully.</p>
+                    </section>
+                    <main class="main-layout">
+                        <div class="primary-workspace ship-container">
+                            <div class="ship-icon">🚀</div>
+                            <h2>Build Verified!</h2>
+                            <p style="margin-bottom: var(--space-4);">Your application is now robust, user-aware, and production-ready.</p>
+                            <div class="card" style="text-align: left; background: #F8F9FA;">
+                                <h4 style="margin-bottom: var(--space-2);">Summary of Achievements:</h4>
+                                <ul style="padding-left: 20px; font-size: 14px; line-height: 1.6;">
+                                    <li>Dynamic Match Score Algorithm</li>
+                                    <li>Daily Digest & Persistence</li>
+                                    <li>Job Status Tracking System</li>
+                                    <li>10/10 Test Suite Passed</li>
+                                </ul>
+                            </div>
+                            <a href="#/dashboard" class="btn btn--primary" style="margin-top: var(--space-4);">Back to Dashboard</a>
+                        </div>
+                    </main>
+                `;
+            }
+
+            contentArea.innerHTML = html;
+
+            // Update Active Link
+            document.querySelectorAll('.nav-link').forEach(link => {
+                const href = link.getAttribute('href').slice(1);
+                if (hash === href) {
+                    link.classList.add('active');
+                } else {
+                    link.classList.remove('active');
+                }
+            });
+
+            // Close mobile menu on navigate
+            mainNav.classList.remove('is-open');
+        }
+
+        function renderJobsList() {
+            let filteredJobs = JOBS_DATA.filter(job => {
+                const matchSearch = job.title.toLowerCase().includes(currentFilters.search.toLowerCase()) ||
+                    job.company.toLowerCase().includes(currentFilters.search.toLowerCase());
+                const matchLoc = !currentFilters.location || job.location === currentFilters.location;
+                const matchMode = !currentFilters.mode || job.mode === currentFilters.mode;
+                const matchExp = !currentFilters.experience || job.experience === currentFilters.experience;
+                const matchSource = !currentFilters.source || job.source === currentFilters.source;
+
+                const jobStatus = jobStatuses[job.id] || 'Not Applied';
+                const matchStatus = !currentFilters.status || jobStatus === currentFilters.status;
+
+                let passesThreshold = true;
+                if (showOnlyMatches && userPrefs) {
+                    passesThreshold = calculateMatchScore(job, userPrefs) >= userPrefs.minMatchScore;
+                }
+
+                return matchSearch && matchLoc && matchMode && matchExp && matchSource && matchStatus && passesThreshold;
+            });
+
+            // Sorting
+            filteredJobs.sort((a, b) => {
+                if (currentSort === 'latest') return a.postedDaysAgo - b.postedDaysAgo;
+                if (currentSort === 'score') return calculateMatchScore(b, userPrefs) - calculateMatchScore(a, userPrefs);
+                if (currentSort === 'salary') {
+                    // Simple numeric extraction from "X-Y LPA" or "₹Xk/month"
+                    const getVal = (s) => {
+                        const lpa = s.match(/(\d+\.?\d*)/);
+                        if (s.includes('month')) return 0.5; // Internship lower
+                        return lpa ? parseFloat(lpa[0]) : 0;
+                    };
+                    return getVal(b.salaryRange) - getVal(a.salaryRange);
+                }
+                return 0;
+            });
+
+            if (filteredJobs.length === 0) {
+                return `
+                    <div class="empty-state" style="grid-column: 1 / -1;">
+                        <h3>No roles match your criteria.</h3>
+                        <p>Adjust filters or lower your threshold to see more opportunities.</p>
+                    </div>
+                `;
+            }
+
+            return renderJobs(filteredJobs);
+        }
+
+        function renderJobs(jobs) {
+            return jobs.map(job => {
+                const score = calculateMatchScore(job, userPrefs);
+                const currentStatus = jobStatuses[job.id] || 'Not Applied';
+
+                return `
+                    <div class="job-card">
+                        ${userPrefs ? `<div class="match-score ${getScoreClass(score)}">${score}% Match</div>` : ''}
+                        <div class="job-card__header">
+                            <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 4px;">
+                                <div class="job-card__title" style="margin-bottom: 0;">${job.title}</div>
+                                <span class="status-badge ${getStatusColor(currentStatus)}" style="font-size: 9px; padding: 2px 6px;">${currentStatus}</span>
+                            </div>
+                            <div class="job-card__company">${job.company}</div>
+                        </div>
+                        <div class="job-card__meta">
+                            <span>${job.location}</span>
+                            <span>${job.mode}</span>
+                            <span>${job.experience}</span>
+                        </div>
+                        <div class="job-card__salary">${job.salaryRange}</div>
+                        
+                        <div style="margin-top: var(--space-2); display: flex; flex-direction: column; gap: var(--space-2);">
+                            <div style="display: flex; gap: var(--space-1);">
+                                <span class="badge badge--${job.source.toLowerCase()}">${job.source}</span>
+                            </div>
+                            <div class="status-buttons">
+                                <button class="status-btn ${currentStatus === 'Applied' ? 'active' : ''}" onclick="updateStatus(${job.id}, 'Applied')">Applied</button>
+                                <button class="status-btn ${currentStatus === 'Rejected' ? 'active' : ''}" onclick="updateStatus(${job.id}, 'Rejected')">Rejected</button>
+                                <button class="status-btn ${currentStatus === 'Selected' ? 'active' : ''}" onclick="updateStatus(${job.id}, 'Selected')">Selected</button>
+                            </div>
+                        </div>
+
+                        <div class="job-card__footer">
+                            <span class="job-card__posted">${job.postedDaysAgo} days ago</span>
+                            <div style="display: flex; gap: 8px;">
+                                <button class="btn btn--secondary" style="padding: 6px 12px; font-size: 13px;" onclick="showJobModal(${job.id})">View</button>
+                                <button class="btn btn--secondary" style="padding: 6px 12px; font-size: 13px;" onclick="toggleSave(${job.id})">
+                                    ${savedJobIds.includes(job.id) ? 'Unsave' : 'Save'}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function handleFilterChange(key, value) {
+            currentFilters[key] = value;
+            document.getElementById('jobs-grid').innerHTML = renderJobsList();
+        }
+
+        function handleSort(value) {
+            currentSort = value;
+            document.getElementById('jobs-grid').innerHTML = renderJobsList();
+        }
+
+        function handleThresholdToggle(checked) {
+            showOnlyMatches = checked;
+            document.getElementById('jobs-grid').innerHTML = renderJobsList();
+        }
+
+        // DIGEST ENGINE
+        function generateDigest() {
+            if (!userPrefs) return;
+
+            const today = new Date().toISOString().split('T')[0];
+
+            // 1) Score all jobs
+            const scoredJobs = JOBS_DATA.map(job => ({
+                ...job,
+                matchScore: calculateMatchScore(job, userPrefs)
+            }));
+
+            // 2) Sort by matchScore (DESC) and postedDaysAgo (ASC)
+            scoredJobs.sort((a, b) => {
+                if (b.matchScore !== a.matchScore) return b.matchScore - a.matchScore;
+                return a.postedDaysAgo - b.postedDaysAgo;
+            });
+
+            const top10 = scoredJobs.slice(0, 10).filter(j => j.matchScore > 0);
+
+            if (top10.length === 0) {
+                alert("No matching roles today. Check again tomorrow or adjust your preferences.");
+                return;
+            }
+
+            localStorage.setItem(`jobTrackerDigest_${today}`, JSON.stringify(top10));
+            renderRoute();
+        }
+
+        function renderDigestUI(jobs) {
+            const todayStr = new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' });
+
+            return `
+                <div class="digest-container">
+                    <div class="digest-header">
+                        <h2>Top 10 Jobs For You — 9AM Digest</h2>
+                        <p>${todayStr}</p>
+                    </div>
+                    <div class="digest-body">
+                        ${jobs.map(job => `
+                            <div class="digest-item">
+                                <div class="digest-item__info">
+                                    <h4>${job.title}</h4>
+                                    <p>${job.company} • ${job.location} • ${job.experience}</p>
+                                </div>
+                                <div style="display: flex; align-items: center; gap: 12px;">
+                                    <div class="digest-item__score" style="color: ${getScoreColor(job.matchScore)};">
+                                        ${job.matchScore}% Match
+                                    </div>
+                                    <a href="${job.applyUrl}" target="_blank" class="btn btn--secondary" style="padding: 6px 12px; font-size: 12px;">Apply</a>
+                                </div>
+                            </div>
+                        `).join('')}
+                    </div>
+                    <div class="digest-footer">
+                        This digest was generated based on your preferences. You received this because you're tracking your career growth with Job Notification Tracker.
+                    </div>
+                </div>
+                
+                <div style="margin-top: var(--space-4); display: flex; gap: var(--space-2); justify-content: center;">
+                    <button class="btn btn--secondary" onclick="copyDigest()">Copy Digest to Clipboard</button>
+                    <button class="btn btn--primary" onclick="draftEmail()">Create Email Draft</button>
+                </div>
+            `;
+        }
+
+        function getScoreColor(score) {
+            if (score >= 80) return '#2D4A3E'; // color-success
+            if (score >= 60) return '#A67C00'; // color-warning
+            return '#666';
+        }
+
+        function copyDigest() {
+            const today = new Date().toISOString().split('T')[0];
+            const jobs = JSON.parse(localStorage.getItem(`jobTrackerDigest_${today}`));
+            if (!jobs) return;
+
+            let text = `My 9AM Job Digest - ${new Date().toLocaleDateString()}\n\n`;
+            jobs.forEach((j, i) => {
+                text += `${i + 1}. ${j.title} @ ${j.company}\n`;
+                text += `   Score: ${j.matchScore}% | Location: ${j.location}\n`;
+                text += `   Apply: ${j.applyUrl}\n\n`;
+            });
+            text += "Generated by Job Notification Tracker.";
+
+            navigator.clipboard.writeText(text).then(() => {
+                showToast("Digest copied to clipboard!");
+            });
+        }
+
+        function draftEmail() {
+            const today = new Date().toISOString().split('T')[0];
+            const jobs = JSON.parse(localStorage.getItem(`jobTrackerDigest_${today}`));
+            if (!jobs) return;
+
+            const subject = encodeURIComponent("My 9AM Job Digest");
+            let body = `Here are my top job matches for today:\n\n`;
+            jobs.forEach((j, i) => {
+                body += `${i + 1}. ${j.title} at ${j.company} (${j.matchScore}% Match)\n`;
+                body += `Link: ${j.applyUrl}\n\n`;
+            });
+
+            window.location.href = `mailto:?subject=${subject}&body=${encodeURIComponent(body)}`;
+        }
+
+        function showToast(msg) {
+            const toast = document.createElement('div');
+            toast.className = 'toast';
+            toast.innerText = msg;
+            document.body.appendChild(toast);
+            setTimeout(() => toast.remove(), 2000);
+        }
+
+        window.addEventListener('hashchange', renderRoute);
+        window.addEventListener('load', renderRoute);
+    </script>
+</body>
+
+</html>
